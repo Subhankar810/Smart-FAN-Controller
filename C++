@@ -1,0 +1,107 @@
+#define BLYNK_TEMPLATE_ID "BLYNK_TEMPLATE_ID"  # Enter Your BLYNK_TEMPLATE_ID
+#define BLYNK_TEMPLATE_NAME "Fan Controller"  # Enter Your BLYNK_TEMPLATE_NAME
+#define BLYNK_AUTH_TOKEN "BLYNK_AUTH_TOKEN"   # Enter Your BLYNK_AUTH_TOKEN
+
+#include <ESP8266WiFi.h>
+#include <BlynkSimpleEsp8266.h>
+#include <DHT.h>
+#include <ThingSpeak.h>
+
+#define DHTPIN D4         // GPIO2
+#define DHTTYPE DHT11
+#define FAN_PIN D1        // GPIO5
+#define IR_SENSOR D2      // GPIO4
+
+char ssid[] = "Wifi_Name";
+char pass[] = "wifi_Password";
+
+unsigned long myChannelNumber = ChannelNumber; # Enter Your WriteAPIKey
+const char* myWriteAPIKey = "WriteAPIKey"; # Enter your WriteAPIKey
+
+DHT dht(DHTPIN, DHTTYPE);
+BlynkTimer timer;
+WiFiClient client;
+
+int fanSpeed = 0;
+int rpm = 0;
+volatile int rpmCount = 0;
+unsigned long lastRPMTime = 0;
+
+bool autoMode = true;  // true = Auto mode, false = Manual
+
+void IRAM_ATTR rpmISR() {
+  rpmCount++;
+}
+
+// Blynk Switch: Auto (1) / Manual (0)
+BLYNK_WRITE(V0) {
+  autoMode = param.asInt();
+}
+
+// Blynk Slider (Manual Mode)
+BLYNK_WRITE(V2) {
+  if (!autoMode) {
+    fanSpeed = param.asInt();
+    analogWrite(FAN_PIN, fanSpeed);
+  }
+}
+
+void controlFanAutomatically() {
+  if (autoMode) {
+    float temp = dht.readTemperature();
+    if (!isnan(temp)) {
+      fanSpeed = map(temp, 29, 40, 0, 1023);
+      fanSpeed = constrain(fanSpeed, 0, 1023);
+      analogWrite(FAN_PIN, fanSpeed);
+      Blynk.virtualWrite(V2, fanSpeed); // Update slider to reflect auto speed
+    }
+  }
+}
+
+void updateRPMandLog() {
+  unsigned long currentTime = millis();
+  unsigned long interval = currentTime - lastRPMTime;
+  lastRPMTime = currentTime;
+
+  rpm = (rpmCount * 60000) / interval;
+  rpmCount = 0;
+
+  float temp = dht.readTemperature();
+
+  // Blynk
+  Blynk.virtualWrite(V1, temp);      // Temperature
+  Blynk.virtualWrite(V3, rpm);       // RPM
+  Blynk.virtualWrite(V4, fanSpeed);  // PWM
+
+  // ThingSpeak
+  ThingSpeak.setField(1, temp);
+  ThingSpeak.setField(2, fanSpeed);
+  ThingSpeak.setField(3, rpm);
+  ThingSpeak.writeFields(myChannelNumber, myWriteAPIKey);
+
+  Serial.print("Mode: "); Serial.print(autoMode ? "AUTO" : "MANUAL");
+  Serial.print(" | Temp: "); Serial.print(temp);
+  Serial.print(" | PWM: "); Serial.print(fanSpeed);
+  Serial.print(" | RPM: "); Serial.println(rpm);
+}
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(FAN_PIN, OUTPUT);
+  pinMode(IR_SENSOR, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(IR_SENSOR), rpmISR, FALLING);
+
+  analogWriteFreq(1000);
+  dht.begin();
+  WiFi.begin(ssid, pass);
+  Blynk.begin(BLYNK_AUTH_TOKEN, ssid, pass);
+  ThingSpeak.begin(client);
+
+  timer.setInterval(2000L, controlFanAutomatically);
+  timer.setInterval(15000L, updateRPMandLog);
+}
+
+void loop() {
+  Blynk.run();
+  timer.run();
+}
